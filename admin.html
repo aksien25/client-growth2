@@ -1,0 +1,596 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Admin · Start Up Talk Growth Desk</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="inner">
+    <div class="brand-line">
+      <span class="dot"></span>
+      <div>
+        <div class="brand-eyebrow">Start Up Talk</div>
+        <div class="brand-title">Growth Desk <span style="color:var(--teal);">/ Admin</span></div>
+      </div>
+    </div>
+    <div class="row" style="flex:0 0 auto; gap:8px;">
+      <button class="btn btn-primary btn-sm" onclick="openCreate()">+ Klien Baru</button>
+      <button class="btn btn-ghost btn-sm" onclick="logout()">Keluar</button>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+  <div class="grid-4" id="overviewCards">
+    <div class="card stat"><div class="lbl">Klien Aktif</div><div class="val num" id="ovActive">–</div></div>
+    <div class="card stat"><div class="lbl">Total Saldo Ads</div><div class="val num" id="ovBalance">–</div></div>
+    <div class="card stat"><div class="lbl">Akses Segera Habis</div><div class="val num" style="color:#d4d4d4" id="ovExpiring">–</div></div>
+    <div class="card stat"><div class="lbl">Permintaan Perpanjangan</div><div class="val num" style="color:var(--teal)" id="ovPending">–</div></div>
+  </div>
+
+  <div class="spacer"></div>
+
+  <h2 class="section">Permintaan Perpanjangan</h2>
+  <div id="reqList" class="card"></div>
+
+  <div class="spacer"></div>
+
+  <h2 class="section">Manajemen Klien</h2>
+  <div class="card tbl-wrap">
+    <table class="tbl">
+      <thead>
+        <tr>
+          <th>Brand</th><th>Status</th><th class="r">Saldo Ads</th>
+          <th class="r">Total Spend</th><th class="r">Chats</th>
+          <th>Berakhir</th><th></th>
+        </tr>
+      </thead>
+      <tbody id="clientRows"></tbody>
+    </table>
+  </div>
+</main>
+
+<div id="modalRoot"></div>
+
+<script>
+// ==== Helpers ====
+const IDR = n => 'Rp' + (n || 0).toLocaleString('id-ID');
+const fmtDate = s => new Date(s).toLocaleDateString('id-ID');
+const daysLeft = s => Math.ceil((new Date(s) - Date.now()) / 86400000);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+const statusClass = s => ({
+  Active: 'b-active', Preparing: 'b-prep', Paused: 'b-pause', Expired: 'b-exp',
+  pending: 'b-pending', approved: 'b-approved', rejected: 'b-rejected',
+}[s] || 'b-pause');
+
+function badge(s) {
+  return `<span class="badge ${statusClass(s)}">${esc(s)}</span>`;
+}
+function daysBadge(expiry) {
+  const d = daysLeft(expiry);
+  const color = d < 0 ? '#e5e5e5' : d <= 3 ? '#d4d4d4' : '#D4D4D8';
+  const txt = d < 0 ? `Berakhir ${Math.abs(d)}h lalu` : `${d} hari lagi`;
+  return `<span class="num" style="font-size:12px; color:${color}; font-weight:500">${txt}</span>`;
+}
+
+async function api(url, opts = {}) {
+  const res = await fetch(url, {
+    ...opts,
+    headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+  });
+  if (res.status === 401) { location.replace('/login.html'); throw new Error('Unauthorized'); }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Request gagal');
+  return data;
+}
+
+async function logout() {
+  await fetch('/api/auth/logout', { method: 'POST' });
+  location.replace('/login.html');
+}
+
+// ==== State ====
+let CLIENTS = [];
+let REQUESTS = [];
+
+async function load() {
+  const [o, c, r] = await Promise.all([
+    api('/api/admin/overview'),
+    api('/api/admin/clients'),
+    api('/api/admin/extension-requests'),
+  ]);
+  document.getElementById('ovActive').textContent = o.active;
+  document.getElementById('ovBalance').textContent = IDR(o.totalBalance);
+  document.getElementById('ovExpiring').textContent = o.expiring;
+  document.getElementById('ovPending').textContent = o.pendingRequests;
+  CLIENTS = c.clients || [];
+  REQUESTS = r.requests || [];
+  renderRequests();
+  renderClients();
+}
+
+function renderRequests() {
+  const el = document.getElementById('reqList');
+  if (!REQUESTS.length) {
+    el.innerHTML = '<div style="padding:20px; color:#71717A; font-size:13px">Belum ada permintaan.</div>';
+    return;
+  }
+  el.innerHTML = REQUESTS.map(r => `
+    <div style="padding:16px; border-top:1px solid rgba(255,255,255,.06); display:flex; gap:16px; align-items:center; flex-wrap:wrap;">
+      <div style="flex:1; min-width:180px;">
+        <div style="display:flex; gap:8px; align-items:center; margin-bottom:4px;">
+          <b>${esc(r.brand_name)}</b> ${badge(r.status)}
+        </div>
+        <div class="num" style="font-size:12px; color:#71717A;">
+          ${esc(r.package_type)} · ${IDR(r.total_amount)}
+          ${r.topup_amount > 0 ? `(topup ${IDR(r.topup_amount)})` : ''}
+        </div>
+        ${r.transfer_proof ? `<div style="font-size:12px; color:#A1A1AA; margin-top:4px;">Bukti: ${esc(r.transfer_proof)}</div>` : ''}
+      </div>
+      ${r.status === 'pending' ? `
+        <div class="row" style="flex:0 0 auto; gap:6px;">
+          <button class="btn btn-primary btn-sm" onclick="processReq(${r.id},'approve')">Setujui</button>
+          <button class="btn btn-danger btn-sm" onclick="processReq(${r.id},'reject')">Tolak</button>
+        </div>` : ''}
+    </div>`).join('');
+}
+
+function renderClients() {
+  const el = document.getElementById('clientRows');
+  if (!CLIENTS.length) {
+    el.innerHTML = '<tr><td colspan="7" style="padding:32px; text-align:center; color:#71717A;">Belum ada klien.</td></tr>';
+    return;
+  }
+  el.innerHTML = CLIENTS.map(c => `
+    <tr>
+      <td>
+        <div style="font-weight:600;">${esc(c.brand_name)}</div>
+        <div style="font-size:12px; color:#71717A;">${esc(c.campaign_name || '—')}</div>
+      </td>
+      <td>${badge(c.campaign_status)}</td>
+      <td class="r num" style="font-weight:600;">${IDR(c.ads_balance)}</td>
+      <td class="r num" style="color:#A1A1AA;">${IDR(c.total_spend)}</td>
+      <td class="r num" style="color:#A1A1AA;">${c.total_chats}</td>
+      <td>${daysBadge(c.access_expires_at)}</td>
+      <td class="r">
+        <button class="btn btn-ghost btn-sm" onclick="openClient(${c.id})">Kelola</button>
+      </td>
+    </tr>`).join('');
+}
+
+async function processReq(id, action) {
+  if (!confirm(`Yakin ${action === 'approve' ? 'setujui' : 'tolak'} permintaan ini?`)) return;
+  await api(`/api/admin/extension-requests/${id}`, {
+    method: 'PATCH', body: JSON.stringify({ action }),
+  });
+  load();
+}
+
+// ==== Modal system ====
+function modal(html, wide = false) {
+  const root = document.getElementById('modalRoot');
+  root.innerHTML = `<div class="modal-bg" onclick="if(event.target===this)closeModal()">
+    <div class="modal ${wide ? 'wide' : ''}">${html}</div></div>`;
+}
+
+// ==== Create Client ====
+function openCreate() {
+  const d = new Date(Date.now() + 7 * 86400000);
+  const local = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  modal(`
+    <div class="modal-h"><h2>Buat Akun Klien Baru</h2>
+      <button class="close" onclick="closeModal()">×</button></div>
+    <div class="modal-b" style="padding:20px;">
+      <div id="createErr" class="err hidden"></div>
+      <form id="createForm" style="display:flex; flex-direction:column; gap:14px;">
+        <div class="grid-2">
+          <div><label class="lbl">Nama Brand / Klien</label>
+            <input class="input" name="brand_name" required></div>
+          <div><label class="lbl">Nama Campaign</label>
+            <input class="input" name="campaign_name"></div>
+          <div><label class="lbl">Email (login)</label>
+            <input class="input" type="email" name="email" required></div>
+          <div><label class="lbl">Password Awal</label>
+            <input class="input" name="password" required minlength="6"></div>
+        </div>
+        <div>
+          <h3 class="subhead">Paket & Biaya</h3>
+          <div class="grid-2">
+            <div><label class="lbl">Paket</label>
+              <select class="input" name="package_name">
+                <option>Starter Test 7 Hari</option><option>Growth 14 Hari</option><option>Scale 30 Hari</option>
+              </select></div>
+            <div><label class="lbl">Harga Paket</label>
+              <input class="input num" type="number" name="package_price" value="150000"></div>
+            <div><label class="lbl">Fee Kelola</label>
+              <input class="input num" type="number" name="management_fee" value="64400"></div>
+            <div><label class="lbl">Fee / Hari</label>
+              <input class="input num" type="number" name="management_fee_per_day" value="9200"></div>
+            <div><label class="lbl">Saldo Ads Awal</label>
+              <input class="input num" type="number" name="ads_balance" value="85600"></div>
+            <div><label class="lbl">Status Campaign</label>
+              <select class="input" name="campaign_status">
+                <option>Preparing</option><option>Active</option><option>Paused</option><option>Expired</option>
+              </select></div>
+          </div>
+          <div style="margin-top:12px;"><label class="lbl">Tanggal Berakhir Akses</label>
+            <input class="input" type="datetime-local" name="access_expires_at" value="${local}" required></div>
+          <div class="note" style="margin-top:12px;">PPN 11% dihitung terpisah. Iklan berjalan di akun agensi.</div>
+        </div>
+        <div class="row" style="justify-content:flex-end; margin-top:8px;">
+          <button type="button" class="btn btn-ghost" onclick="closeModal()">Batal</button>
+          <button type="submit" class="btn btn-primary">Buat Akun</button>
+        </div>
+      </form>
+    </div>
+  `, true);
+
+  document.getElementById('createForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    const body = Object.fromEntries(f);
+    body.package_price = +body.package_price;
+    body.management_fee = +body.management_fee;
+    body.management_fee_per_day = +body.management_fee_per_day;
+    body.ads_balance = +body.ads_balance;
+    body.access_expires_at = new Date(body.access_expires_at).toISOString();
+    const errEl = document.getElementById('createErr');
+    try {
+      await api('/api/admin/clients', { method: 'POST', body: JSON.stringify(body) });
+      closeModal(); load();
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.remove('hidden');
+    }
+  };
+}
+
+// ==== Client Detail Modal ====
+let CURRENT_CLIENT = null;
+function openClient(id) {
+  CURRENT_CLIENT = CLIENTS.find(c => c.id === id);
+  if (!CURRENT_CLIENT) return;
+  modal(`
+    <div class="modal-h"><h2>${esc(CURRENT_CLIENT.brand_name)}</h2>
+      <button class="close" onclick="closeModal()">×</button></div>
+    <div class="modal-b">
+      <div class="tabs">
+        <button class="tab on" onclick="switchTab('info', this)">Info</button>
+        <button class="tab" onclick="switchTab('balance', this)">Saldo Ads</button>
+        <button class="tab" onclick="switchTab('analytics', this)">Analitik Harian</button>
+        <button class="tab" onclick="switchTab('access', this)">Akses & Status</button>
+      </div>
+      <div id="tabBody"></div>
+    </div>
+  `, true);
+  switchTab('info');
+}
+
+function switchTab(name, btn) {
+  document.querySelectorAll('.tab').forEach(t => t.classList.remove('on'));
+  if (btn) btn.classList.add('on');
+  else {
+    const idx = { info: 0, balance: 1, analytics: 2, access: 3 }[name];
+    document.querySelectorAll('.tab')[idx]?.classList.add('on');
+  }
+  if (name === 'info') renderInfoTab();
+  if (name === 'balance') renderBalanceTab();
+  if (name === 'analytics') renderAnalyticsTab();
+  if (name === 'access') renderAccessTab();
+}
+
+function renderInfoTab() {
+  const c = CURRENT_CLIENT;
+  document.getElementById('tabBody').innerHTML = `
+    <div style="display:flex; flex-direction:column; gap:14px;">
+      <div class="grid-2">
+        <div><label class="lbl">Nama Brand</label>
+          <input id="i_brand" class="input" value="${esc(c.brand_name)}"></div>
+        <div><label class="lbl">Nama Campaign</label>
+          <input id="i_campaign" class="input" value="${esc(c.campaign_name || '')}"></div>
+        <div><label class="lbl">Status Campaign</label>
+          <select id="i_status" class="input">
+            ${['Preparing','Active','Paused','Expired'].map(s =>
+              `<option ${c.campaign_status===s?'selected':''}>${s}</option>`).join('')}
+          </select></div>
+        <div><label class="lbl">Paket</label>
+          <input class="input" value="${esc(c.package_name)}" disabled></div>
+      </div>
+      <div><label class="lbl">Catatan Internal</label>
+        <textarea id="i_notes" class="input" rows="3">${esc(c.notes || '')}</textarea></div>
+      <div style="display:flex; justify-content:flex-end;">
+        <button class="btn btn-primary" onclick="saveInfo()">Simpan Perubahan</button>
+      </div>
+    </div>`;
+}
+
+async function saveInfo() {
+  const body = {
+    brand_name: document.getElementById('i_brand').value,
+    campaign_name: document.getElementById('i_campaign').value,
+    campaign_status: document.getElementById('i_status').value,
+    notes: document.getElementById('i_notes').value,
+  };
+  await api(`/api/admin/clients/${CURRENT_CLIENT.id}`, { method: 'PATCH', body: JSON.stringify(body) });
+  closeModal(); load();
+}
+
+function renderBalanceTab() {
+  const c = CURRENT_CLIENT;
+  document.getElementById('tabBody').innerHTML = `
+    <div style="display:flex; flex-direction:column; gap:16px;">
+      <div class="card" style="padding:16px; background:rgba(255,255,255,.02);">
+        <div class="lbl">Saldo Ads Saat Ini</div>
+        <div class="val num" style="font-size:28px; font-weight:700; margin-top:8px;">${IDR(c.ads_balance)}</div>
+      </div>
+      <div class="grid-2">
+        <div><label class="lbl">Jumlah (IDR)</label>
+          <input id="b_delta" class="input num" type="number" placeholder="100000"></div>
+        <div><label class="lbl">Keterangan</label>
+          <input id="b_desc" class="input" placeholder="Mis. Top-up dari klien"></div>
+      </div>
+      <div class="row">
+        <button class="btn btn-primary btn-full" onclick="applyBalance('topup')">+ Top-up Saldo</button>
+        <button class="btn btn-danger btn-full" onclick="applyBalance('spend')">− Pemakaian / Spend</button>
+      </div>
+    </div>`;
+}
+
+async function applyBalance(action) {
+  const delta = +document.getElementById('b_delta').value;
+  if (!delta) return;
+  const value = action === 'topup' ? Math.abs(delta) : -Math.abs(delta);
+  const desc = document.getElementById('b_desc').value ||
+    (action === 'topup' ? 'Top-up manual' : 'Pemakaian harian');
+  await api(`/api/admin/clients/${CURRENT_CLIENT.id}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ balance_delta: value, balance_description: desc }),
+  });
+  closeModal(); load();
+}
+
+async function renderAnalyticsTab() {
+  const c = CURRENT_CLIENT;
+  const today = new Date().toISOString().slice(0, 10);
+  const { analytics } = await api(`/api/admin/clients/${c.id}/analytics`);
+
+  document.getElementById('tabBody').innerHTML = `
+    <div style="display:flex; flex-direction:column; gap:20px;">
+      <div>
+        <h3 class="subhead">Input Analitik Harian</h3>
+        <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(110px,1fr)); gap:10px;">
+          <div><label class="lbl">Tanggal</label>
+            <input id="a_date" class="input" type="date" value="${today}"></div>
+          <div><label class="lbl">Chat WA</label>
+            <input id="a_chats" class="input num" type="number" value="0"></div>
+          <div><label class="lbl">Spend (IDR)</label>
+            <input id="a_spend" class="input num" type="number" value="0"></div>
+          <div><label class="lbl">CTR (%)</label>
+            <input id="a_ctr" class="input num" type="number" step="0.01" value="0"></div>
+          <div><label class="lbl">CPL (IDR)</label>
+            <input id="a_cpl" class="input num" type="number" value="0"></div>
+        </div>
+        <button class="btn btn-primary" style="margin-top:12px;" onclick="saveAnalytics()">Simpan Analitik</button>
+      </div>
+      <div>
+        <h3 class="subhead">Riwayat Harian</h3>
+        <div class="card tbl-wrap">
+          <table class="tbl">
+            <thead><tr>
+              <th>Tanggal</th><th class="r">Chat WA</th><th class="r">Spend</th>
+              <th class="r">CTR</th><th class="r">CPL</th>
+            </tr></thead>
+            <tbody>
+              ${analytics.map(a => `
+                <tr>
+                  <td class="num">${a.date}</td>
+                  <td class="r num">${a.wa_chats}</td>
+                  <td class="r num">${IDR(a.daily_spend)}</td>
+                  <td class="r num">${a.ctr}%</td>
+                  <td class="r num">${IDR(a.cpl)}</td>
+                </tr>`).join('') || '<tr><td colspan="5" style="text-align:center; color:#71717A; padding:20px;">Belum ada data.</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>`;
+}
+
+async function saveAnalytics() {
+  const body = {
+    date: document.getElementById('a_date').value,
+    wa_chats: +document.getElementById('a_chats').value,
+    daily_spend: +document.getElementById('a_spend').value,
+    ctr: +document.getElementById('a_ctr').value,
+    cpl: +document.getElementById('a_cpl').value,
+  };
+  await api(`/api/admin/clients/${CURRENT_CLIENT.id}/analytics`, {
+    method: 'POST', body: JSON.stringify(body),
+  });
+  renderAnalyticsTab();
+  load();
+}
+
+function renderAccessTab() {
+  const c = CURRENT_CLIENT;
+  document.getElementById('tabBody').innerHTML = `
+    <div style="display:flex; flex-direction:column; gap:20px;">
+      <div class="card" style="padding:16px; background:rgba(255,255,255,.02);">
+        <div class="lbl">Status Akses</div>
+        <div style="font-size:16px; font-weight:700; margin-top:6px;">
+          ${c.is_active ? 'AKTIF' : 'NONAKTIF'}
+          <span style="color:#71717A; font-weight:400; font-size:13px; margin-left:8px;">
+            · ${daysBadge(c.access_expires_at).replace(/<[^>]+>/g,'')}
+          </span>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div>
+          <h3 class="subhead">Perpanjang Akses</h3>
+          <div class="row">
+            <select id="acc_days" class="input">
+              <option value="7">+7 hari</option><option value="14">+14 hari</option><option value="30">+30 hari</option>
+            </select>
+            <button class="btn btn-primary" onclick="extendAccess()">Perpanjang</button>
+          </div>
+        </div>
+        <div>
+          <h3 class="subhead">Aktif / Nonaktif</h3>
+          <button class="btn ${c.is_active ? 'btn-danger' : 'btn-primary'} btn-full" onclick="toggleActive()">
+            ${c.is_active ? 'Nonaktifkan Klien' : 'Aktifkan Klien'}
+          </button>
+        </div>
+      </div>
+      <div>
+        <h3 class="subhead">Reset Password</h3>
+        <div class="row">
+          <input id="acc_pw" class="input" placeholder="Password baru (min 6 karakter)">
+          <button class="btn btn-primary" onclick="resetPassword()">Reset</button>
+        </div>
+      </div>
+      <div>
+        <h3 class="subhead">Aksi Cepat</h3>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button class="btn btn-ghost btn-sm" onclick="openTopupAdmin()">Top-up Saldo</button>
+          <button class="btn btn-ghost btn-sm" onclick="resetClientPassword()">Reset Password</button>
+          <button class="btn btn-danger btn-sm" onclick="toggleClientStatus()">Toggle Aktif</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+async function resetPassword() {
+  const pw = document.getElementById('acc_pw').value;
+  if (pw.length < 6) { alert('Min 6 karakter'); return; }
+  if (!confirm('Reset password klien?')) return;
+  await api(`/api/admin/clients/${CURRENT_CLIENT.id}`, {
+    method: 'PATCH', body: JSON.stringify({ new_password: pw }),
+  });
+  alert('Password berhasil direset.');
+}
+
+load();
+
+
+// ---------- Toast ----------
+function toast(msg, type = 'ok') {
+  const root = document.getElementById('toastRoot');
+  if (!root) return;
+  const el = document.createElement('div');
+  el.className = `toast ${type}`;
+  el.textContent = msg;
+  root.appendChild(el);
+  setTimeout(() => {
+    el.style.transition = 'opacity .3s, transform .3s';
+    el.style.opacity = '0';
+    el.style.transform = 'translateX(30px)';
+    setTimeout(() => el.remove(), 300);
+  }, 2800);
+}
+
+// ---------- API Helper ----------
+
+// ---------- Perpanjang Akses ----------
+async function extendAccess() {
+  if (!CURRENT_CLIENT?.id) return toast('Pilih klien terlebih dahulu', 'err');
+  const days = Number(document.getElementById('acc_days')?.value) || 7;
+  try {
+    await api(`/api/admin/clients/${CURRENT_CLIENT.id}/extend`, {
+      method: 'POST',
+      body: JSON.stringify({ days }),
+    });
+    toast(`Masa aktif diperpanjang +${days} hari`);
+    if (typeof load === 'function') load();
+  } catch (err) {
+    toast(err.message, 'err');
+  }
+}
+
+// ---------- Top-up Saldo Ads ----------
+function openTopupAdmin() {
+  if (!CURRENT_CLIENT?.id) return toast('Pilih klien terlebih dahulu', 'err');
+  document.getElementById('modalRoot').innerHTML = `
+    <div class="modal-bg" onclick="if(event.target===this)closeModal()">
+      <div class="modal">
+        <div class="modal-h">
+          <h2>Top-up Saldo — ${esc(CURRENT_CLIENT.brand_name)}</h2>
+          <button class="close" onclick="closeModal()">×</button>
+        </div>
+        <div class="modal-b" style="padding:20px;">
+          <label class="lbl">Nominal Top-up (IDR)</label>
+          <input id="adm_topup" class="input num" type="number" min="10000" step="10000" value="140000" style="margin-bottom:14px;">
+          <button class="btn btn-primary btn-full" onclick="submitTopupAdmin()">Tambahkan Saldo</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+async function submitTopupAdmin() {
+  const amount = Number(document.getElementById('adm_topup')?.value) || 0;
+  if (amount <= 0) return toast('Nominal tidak valid', 'err');
+  try {
+    await api(`/api/admin/clients/${CURRENT_CLIENT.id}/topup`, {
+      method: 'POST',
+      body: JSON.stringify({ amount }),
+    });
+    toast(`Saldo ditambah ${IDR(amount)}`);
+    closeModal();
+    if (typeof load === 'function') load();
+  } catch (err) {
+    toast(err.message, 'err');
+  }
+}
+
+// ---------- Reset Password & Status ----------
+async function resetClientPassword() {
+  if (!CURRENT_CLIENT?.id) return toast('Pilih klien terlebih dahulu', 'err');
+  const newPassword = prompt('Masukkan password baru untuk klien ini (min. 6 karakter):');
+  if (!newPassword || newPassword.length < 6) return toast('Password minimal 6 karakter', 'err');
+  try {
+    await api(`/api/admin/clients/${CURRENT_CLIENT.id}/reset-password`, {
+      method: 'POST',
+      body: JSON.stringify({ password: newPassword }),
+    });
+    toast('Password klien berhasil direset');
+  } catch (err) {
+    toast(err.message, 'err');
+  }
+}
+
+async function toggleClientStatus() {
+  if (!CURRENT_CLIENT?.id) return toast('Pilih klien terlebih dahulu', 'err');
+  const next = CURRENT_CLIENT.campaign_status === 'Active' ? 'Paused' : 'Active';
+  try {
+    await api(`/api/admin/clients/${CURRENT_CLIENT.id}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ campaign_status: next }),
+    });
+    toast(`Status diubah ke ${next}`);
+    if (typeof load === 'function') load();
+  } catch (err) {
+    toast(err.message, 'err');
+  }
+}
+
+// ---------- Toggle Password & Modal ----------
+function togglePwd(id, btn) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.type = el.type === 'password' ? 'text' : 'password';
+  if (btn) btn.style.color = el.type === 'text' ? 'var(--teal)' : '';
+}
+
+function closeModal() {
+  const root = document.getElementById('modalRoot');
+  if (root) root.innerHTML = '';
+}
+
+
+window.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
+</script>
+</body>
+</html>
